@@ -3,8 +3,7 @@ project(GlfwOverlay VERSION 1.0 LANGUAGES CXX OBJCXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_OBJCXX_FLAGS "${CMAKE_OBJCXX_FLAGS} -fobjc-arc -DGL_SILENCE_DEPRECATION")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DGL_SILENCE_DEPRECATION")
+set(CMAKE_OBJCXX_FLAGS "${CMAKE_OBJCXX_FLAGS} -fobjc-arc")
 
 # Fetch GLFW 3.4
 include(FetchContent)
@@ -34,7 +33,7 @@ add_library(imgui_lib STATIC
     ${IMGUI_DIR}/imgui_tables.cpp
     ${IMGUI_DIR}/imgui_widgets.cpp
     ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp
-    ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_metal.mm 
 )
 
 target_include_directories(imgui_lib PUBLIC
@@ -42,13 +41,14 @@ target_include_directories(imgui_lib PUBLIC
     ${IMGUI_DIR}/backends
 )
 
-# macOS Frameworks
+# NOTE: Linking Metal and QuartzCore
 find_library(COCOA_LIB Cocoa)
-find_library(OPENGL_LIB OpenGL)
+find_library(METAL_LIB Metal)
+find_library(QUARTZ_LIB QuartzCore)
 find_library(APP_SERVICES_LIB ApplicationServices)
 
 target_link_libraries(imgui_lib PUBLIC
-    ${COCOA_LIB} ${OPENGL_LIB} ${APP_SERVICES_LIB} glfw
+    ${COCOA_LIB} ${METAL_LIB} ${QUARTZ_LIB} ${APP_SERVICES_LIB} glfw
 )
 
 # Compile Application

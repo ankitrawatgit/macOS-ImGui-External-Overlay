@@ -2,13 +2,23 @@
 #include "TargetTracker.h"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
-#include "imgui_impl_opengl3.h"
+#include "imgui_impl_metal.h" 
+
+#define GLFW_INCLUDE_NONE
+#define GLFW_EXPOSE_NATIVE_COCOA
 #include <GLFW/glfw3.h>
+#include <GLFW/glfw3native.h> 
 
 #import <Cocoa/Cocoa.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
 #import <ApplicationServices/ApplicationServices.h>
 
 static Overlay* g_Overlay = nullptr;
+
+id<MTLDevice> g_Device = nil;
+id<MTLCommandQueue> g_CommandQueue = nil;
+CAMetalLayer* g_MetalLayer = nil;
 
 CGEventRef HotkeyCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void* refcon) {
     if (type == kCGEventKeyDown) {
@@ -30,7 +40,7 @@ Overlay::Overlay(const std::string& targetApp) : targetAppName(targetApp) {
 }
 
 Overlay::~Overlay() {
-    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplMetal_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
     if (window) glfwDestroyWindow(window);
@@ -40,22 +50,32 @@ Overlay::~Overlay() {
 bool Overlay::Init() {
     if (!glfwInit()) return false;
 
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+    // Tell GLFW to NOT create an OpenGL context
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API); 
     
     glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, GLFW_TRUE);
     glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
     glfwWindowHint(GLFW_FLOATING, GLFW_TRUE);
 
-    window = glfwCreateWindow(100, 100, "Overlay", NULL, NULL);
+    window = glfwCreateWindow(100, 100, "Metal Overlay", NULL, NULL);
     if (!window) return false;
 
-    glfwMakeContextCurrent(window);
-    glfwSwapInterval(1); 
     glfwSetWindowAttrib(window, GLFW_MOUSE_PASSTHROUGH, GLFW_TRUE);
 
+    // Initialize Metal
+    g_Device = MTLCreateSystemDefaultDevice();
+    g_CommandQueue = [g_Device newCommandQueue];
+
+    // Setup CAMetalLayer for the GLFW Window
+    NSWindow* nswindow = glfwGetCocoaWindow(window);
+    g_MetalLayer = [CAMetalLayer layer];
+    g_MetalLayer.device = g_Device;
+    g_MetalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    g_MetalLayer.opaque = NO; // Makes the Metal layer transparent
+    nswindow.contentView.layer = g_MetalLayer;
+    nswindow.contentView.wantsLayer = YES;
+
+    // Setup Hotkey
     CGEventMask eventMask = CGEventMaskBit(kCGEventKeyDown);
     CFMachPortRef eventTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, eventMask, HotkeyCallback, NULL);
     if (eventTap) {
@@ -69,8 +89,8 @@ bool Overlay::Init() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::StyleColorsDark();
-    ImGui_ImplGlfw_InitForOpenGL(window, true);
-    ImGui_ImplOpenGL3_Init("#version 150");
+    ImGui_ImplGlfw_InitForOther(window, true); 
+    ImGui_ImplMetal_Init(g_Device);
 
     return true;
 }
@@ -99,26 +119,43 @@ void Overlay::Run(std::function<void(int width, int height)> renderCallback) {
         if (state.isFound) {
             glfwSetWindowPos(window, state.x, state.y);
             glfwSetWindowSize(window, state.width, state.height);
+            
+            NSWindow* nswindow = glfwGetCocoaWindow(window);
+            g_MetalLayer.contentsScale = nswindow.backingScaleFactor;
+
+            int fb_width, fb_height;
+            glfwGetFramebufferSize(window, &fb_width, &fb_height);
+            g_MetalLayer.drawableSize = CGSizeMake(fb_width, fb_height);
         }
 
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplGlfw_NewFrame();
-        ImGui::NewFrame();
+        @autoreleasepool {
+            id<CAMetalDrawable> drawable = [g_MetalLayer nextDrawable];
+            if (!drawable) continue;
 
-        if (state.isFocused || menuOpen) {
-            renderCallback(state.width, state.height);
+            MTLRenderPassDescriptor* passDescriptor = [MTLRenderPassDescriptor renderPassDescriptor];
+            passDescriptor.colorAttachments[0].texture = drawable.texture;
+            passDescriptor.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0); 
+            passDescriptor.colorAttachments[0].loadAction = MTLLoadActionClear;
+            passDescriptor.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+            ImGui_ImplMetal_NewFrame(passDescriptor);
+            ImGui_ImplGlfw_NewFrame();
+            ImGui::NewFrame();
+
+            if (state.isFocused || menuOpen) {
+                renderCallback(state.width, state.height);
+            }
+
+            ImGui::Render();
+
+            id<MTLCommandBuffer> commandBuffer = [g_CommandQueue commandBuffer];
+            id<MTLRenderCommandEncoder> renderEncoder = [commandBuffer renderCommandEncoderWithDescriptor:passDescriptor];
+            
+            ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), commandBuffer, renderEncoder);
+            
+            [renderEncoder endEncoding];
+            [commandBuffer presentDrawable:drawable];
+            [commandBuffer commit];
         }
-
-        ImGui::Render();
-        
-        int display_w, display_h;
-        glfwGetFramebufferSize(window, &display_w, &display_h);
-        glViewport(0, 0, display_w, display_h);
-        
-        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        glfwSwapBuffers(window);
     }
 }
