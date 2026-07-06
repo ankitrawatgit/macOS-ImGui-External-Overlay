@@ -2,6 +2,7 @@
 
 A hardware-accelerated, borderless, and transparent external Imgui overlay for macOS (Apple Silicon & Intel). Built with C++ and Objective-C, GLFW, OpenGL, and ImGui.
 
+*Note: For the native Apple Metal version, switch to the `metal-glfw` branch.*
 
 ## Features
 
